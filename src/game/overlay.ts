@@ -3,8 +3,8 @@
 // brazier is being lit, and the dark and red edges of the screen.
 //
 // The compass and the markers are laid out three ways: for a wide view, for an
-// upright phone and for a phone on its side. On a phone they keep to the room
-// the kit's own heads-up display leaves (see hudroom.ts).
+// upright phone and for a phone on its side. On every shape they keep to the
+// room the kit's own heads-up display leaves (see hudroom.ts).
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { hudRoom } from './hudroom';
@@ -23,6 +23,10 @@ export interface OverlayState {
   channel: { x: number; y: number; z: number; progress: number } | null;
   reducedMotion: boolean;
   time: number;
+  /** Short words that rise from where a move was made (flow gains). */
+  pops?: ReadonlyArray<{ text: string; x: number; y: number; z: number; age: number }>;
+  /** 0..1: a purple wash at the edges while flow is full, red while hunted. */
+  glow?: { flow: number; hunted: number };
 }
 
 const view = new THREE.Vector3();
@@ -63,8 +67,9 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   camera.getWorldDirection(forward);
   const heading = Math.atan2(forward.x, -forward.z);
 
-  // Compass strip. Top centre on a wide view. On an upright phone it goes under the objective and the
-  // pause button; on a phone on its side, into the gap between them, or under the objective if that is too small.
+  // Compass strip. On a wide view, top centre, slid right into the gap beside the objective when the objective
+  // reaches that far, or under the objective if the gap is too small. On an upright phone it goes under the
+  // objective and the pause button; on a phone on its side, into the gap between them, or under the objective.
   const room = hudRoom(layout);
   const phone = room.shape !== 'wide';
   let stripWidth = Math.min(360, w * 0.5);
@@ -89,6 +94,24 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       fieldTop = top + 24;
     }
     fieldRight = room.shape === 'side' ? room.clear.r : w;
+    fieldBottom = Math.max(fieldTop + 60, room.clear.b);
+  } else {
+    // The kit's objective, pause button (on a tablet) and everything along the bottom are kept clear of.
+    const left = Math.max(w / 2 - stripWidth / 2, room.slot.l);
+    const right = Math.min(left + stripWidth, room.slot.r);
+    if (right - left >= 150) {
+      stripWidth = right - left;
+      cx = (left + right) / 2;
+      top = room.slot.t + 10;
+      fieldTop = Math.max(room.clear.t, top + 24);
+    } else {
+      stripWidth = Math.min(360, room.clear.r - room.clear.l);
+      cx = (room.clear.l + room.clear.r) / 2;
+      top = room.clear.t + 10;
+      fieldTop = top + 24;
+    }
+    fieldLeft = room.clear.l;
+    fieldRight = room.clear.r;
     fieldBottom = Math.max(fieldTop + 60, room.clear.b);
   }
   ctx.font = FONT;
@@ -129,8 +152,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   const margin = phone ? 34 : 46;
   placed.length = 0;
   const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
-  if (phone) {
-    // On a narrow view the arrows at the edges also step clear of the markers in view: note where those are first.
+  {
+    // The arrows at the edges also step clear of the markers in view: note where those are first.
     for (const marker of state.markers) {
       if (Math.hypot(marker.x - state.playerX, marker.z - state.playerZ) < 6) continue;
       view.set(marker.x, marker.y, marker.z).applyMatrix4(camera.matrixWorldInverse);
@@ -163,9 +186,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
     if (depth > 0.1) {
       sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
       sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2);
-      inside = phone
-        ? sx > fieldLeft + margin && sx < fieldRight - margin && sy > fieldTop + 12 && sy < fieldBottom - 26
-        : sx > margin && sx < w - margin && sy > margin + 30 && sy < h - margin;
+      inside = sx > fieldLeft + margin && sx < fieldRight - margin && sy > fieldTop + 12 && sy < fieldBottom - 26;
     }
     if (distance < 6) continue;
     const pulse = marker.urgent && !state.reducedMotion ? 1 + 0.15 * Math.sin(state.time * 6) : 1;
@@ -189,21 +210,19 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       // Behind the camera: send the arrow to the bottom edge, on the side to turn towards.
       if (depth <= 0.1) { dy = Math.abs(dy) + Math.abs(view.z) * 0.5 + 0.001; if (Math.abs(dx) < 0.001) dx = 0.001; }
       const angle = Math.atan2(dy, dx);
-      const rx = phone ? (fieldRight - fieldLeft) / 2 - margin : w / 2 - margin;
-      const ry = phone ? Math.max(20, (fieldBottom - fieldTop) / 2 - 18) : h / 2 - margin - 10;
+      // Inside the field: clear of the objective, the meters, the notice line, the counters and the action buttons.
+      const rx = Math.max(20, (fieldRight - fieldLeft) / 2 - margin);
+      const ry = Math.max(20, (fieldBottom - fieldTop) / 2 - 18);
       const scale = 1 / Math.max(Math.abs(Math.cos(angle)) / rx, Math.abs(Math.sin(angle)) / ry);
-      let ex = (phone ? (fieldLeft + fieldRight) / 2 : w / 2) + Math.cos(angle) * scale;
-      // Kept above the meters and counters along the bottom.
-      let ey = phone ? (fieldTop + fieldBottom) / 2 + Math.sin(angle) * scale : Math.min(h - 124, h / 2 + 10 + Math.sin(angle) * scale);
-      // On a tablet, where the kit shows its action buttons on a wide view: not under them.
-      if (!phone && room.touch && ex > room.buttons.l - 30 && ey > room.buttons.t - 24 && ey < room.buttons.b + 24) ex = room.buttons.l - 30;
+      const ex = (fieldLeft + fieldRight) / 2 + Math.cos(angle) * scale;
+      let ey = (fieldTop + fieldBottom) / 2 + Math.sin(angle) * scale;
       const words = `${Math.round(distance)} m`;
       const wordsX = ex - Math.cos(angle) * 26;
       const wordsDown = -Math.sin(angle) * 20;
       let worded = true;
-      if (phone) {
-        // On a narrow view an arrow and its distance take the nearest free row on their edge, instead of sitting on
-        // another arrow or on a marker in view. With no row free the arrow goes without its distance.
+      {
+        // An arrow and its distance take the nearest free row on their edge, instead of sitting on another arrow
+        // or on a marker in view. With no row free the arrow goes without its distance.
         const half = ctx.measureText(words).width / 2 + 3;
         worded = false;
         for (let step = 0; step < 28 && !worded; step += 1) {
@@ -231,6 +250,39 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.restore();
       ctx.fillStyle = 'rgba(240, 236, 226, 0.85)';
       if (worded) ctx.fillText(words, wordsX, ey + wordsDown);
+    }
+  }
+
+  // Flow words rising from where the move was made.
+  if (state.pops && state.pops.length > 0) {
+    ctx.font = '700 15px system-ui, -apple-system, Segoe UI, sans-serif';
+    for (const pop of state.pops) {
+      view.set(pop.x, pop.y, pop.z).applyMatrix4(camera.matrixWorldInverse);
+      const depth = -view.z;
+      if (depth <= 0.1) continue;
+      const sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
+      const sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2) - pop.age * (state.reducedMotion ? 0 : 36);
+      if (sy < fieldTop + 20 || sy > fieldBottom - 20 || sx < fieldLeft + 40 || sx > fieldRight - 40) continue;
+      ctx.globalAlpha = Math.max(0, Math.min(1, (1.4 - pop.age) * 2));
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.7)';
+      ctx.fillText(pop.text, sx + 1, sy + 1);
+      ctx.fillStyle = 'rgba(140, 240, 255, 1)';
+      ctx.fillText(pop.text, sx, sy);
+    }
+    ctx.globalAlpha = 1;
+    ctx.font = FONT;
+  }
+
+  // Edge glow: cyan while flow is full, a red pulse while a drone is hunting.
+  if (state.glow && !state.reducedMotion) {
+    const f = Math.max(0, state.glow.flow - 0.7) / 0.3;
+    const r = state.glow.hunted * (0.5 + 0.5 * Math.sin(state.time * 6));
+    if (f > 0.01 || r > 0.01) {
+      const edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.38, w / 2, h / 2, Math.hypot(w, h) * 0.56);
+      edge.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      edge.addColorStop(1, r > f * 0.5 ? `rgba(255, 60, 50, ${(r * 0.28).toFixed(3)})` : `rgba(70, 224, 255, ${(f * 0.22).toFixed(3)})`);
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, w, h);
     }
   }
 
